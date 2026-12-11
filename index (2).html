@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Everyone's here</title>
+<style>
+  :root {
+    --bg: #f3f1ec;
+    --ink: #22201c;
+    --muted: #7a756b;
+    --dot: #d9d5ca;
+    --panel: #ffffff;
+    --line: #d4d0c5;
+    --danger: #c23b30;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1d22;
+      --ink: #ecebe6;
+      --muted: #8b8f98;
+      --dot: #2b2e35;
+      --panel: #272a31;
+      --line: #3a3e47;
+      --danger: #ff6b5e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+    background-size: 28px 28px;
+    color: var(--ink);
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    overflow: hidden;
+    cursor: none;
+    touch-action: none;
+  }
+  main {
+    position: fixed; inset: 0;
+    display: grid; place-content: center;
+    text-align: center; padding: 24px;
+    pointer-events: none; user-select: none;
+  }
+  h1 { font-size: clamp(2rem, 6vw, 4.5rem); margin: 0 0 .4em; letter-spacing: -.02em; }
+  p { margin: 0 auto; max-width: 36em; color: var(--muted); font-size: 1.05rem; line-height: 1.5; }
+
+  /* Bottom bars */
+  .ui {
+    position: fixed; bottom: 16px; z-index: 20;
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px; border-radius: 999px;
+    background: var(--panel); border: 1px solid var(--line);
+    font-size: .85rem;
+  }
+  #bar { left: 16px; padding-left: 14px; }
+  #reacts { right: 16px; }
+  #count { white-space: nowrap; color: var(--muted); }
+  #nameInput {
+    width: 140px; padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    font: inherit; cursor: text;
+  }
+  .ui button {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 0; background: transparent; font-size: 18px; cursor: pointer;
+  }
+  .ui button:hover { background: var(--bg); }
+  .ui button:focus-visible, #nameInput:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+  /* Right-click menu */
+  .menu {
+    position: fixed; z-index: 40;
+    min-width: 190px; padding: 6px;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.25);
+    font-size: .9rem; cursor: default;
+  }
+  .menu .title { padding: 6px 10px 8px; color: var(--muted); font-size: .8rem; }
+  .menu button {
+    display: block; width: 100%; text-align: left;
+    padding: 8px 10px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--ink); font: inherit; cursor: pointer;
+  }
+  .menu button:hover, .menu button:focus-visible { background: var(--bg); outline: none; }
+  .menu button.danger { color: var(--danger); }
+  .menu form { display: flex; gap: 6px; padding: 4px; }
+  .menu input {
+    flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    font: inherit; cursor: text;
+  }
+  .menu form button { width: auto; background: var(--ink); color: var(--bg); text-align: center; }
+  #toast {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    padding: 8px 16px; border-radius: 999px; z-index: 50;
+    background: var(--ink); color: var(--bg); font-size: .85rem;
+    pointer-events: none; opacity: 0; transition: opacity .2s;
+  }
+  #toast.show { opacity: 1; }
+
+  /* Cursors */
+  .cursor {
+    position: fixed; left: 0; top: 0;
+    pointer-events: none; will-change: transform;
+    transition: opacity .2s; z-index: 10;
+  }
+  .cursor svg { display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+  .cursor .label {
+    position: absolute; left: 16px; top: 18px;
+    padding: 3px 9px; border-radius: 999px;
+    color: #fff; font-size: 12px; white-space: nowrap;
+  }
+  .cursor .bubble {
+    position: absolute; left: 16px; top: 46px;
+    max-width: 260px; min-width: 40px;
+    padding: 7px 12px; border-radius: 4px 16px 16px 16px;
+    color: #fff; font-size: 14px; line-height: 1.35; font-family: inherit;
+    word-break: break-word; border: 0; outline: 0;
+    box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+  .cursor input.bubble { width: 240px; cursor: text; pointer-events: auto; }
+  .cursor input.bubble::placeholder { color: rgba(255,255,255,.7); }
+  .cursor.hidden { opacity: 0; }
+  .bubble.off { display: none; }
+
+  /* Reactions */
+  .float, .ripple { position: fixed; pointer-events: none; z-index: 15; }
+  .float { font-size: 34px; animation: floatUp 1.6s ease-out forwards; }
+  .ripple { width: 120px; height: 120px; border-radius: 50%; border: 3px solid; animation: ripple .7s ease-out forwards; }
+  @keyframes floatUp {
+    from { transform: translate(-50%, -50%) scale(.6); opacity: 1; }
+    to   { transform: translate(-50%, -260%) scale(1.4); opacity: 0; }
+  }
+  @keyframes ripple {
+    from { transform: translate(-50%, -50%) scale(.2); opacity: .9; }
+    to   { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+  }
+  @keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .float, .ripple { animation: fade .8s ease-out forwards; transform: translate(-50%, -50%); }
+  }
+  @media (max-width: 560px) {
+    #nameInput { width: 100px; }
+    #count { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Everyone's here.</h1>
+  <p>Move your mouse and everyone sees it. Click to send a ripple, press 1 to 5 to send a reaction, and press Enter to chat from your cursor. Right-click someone's cursor for more.</p>
+</main>
+
+<div id="bar" class="ui">
+  <span id="count">Connecting…</span>
+  <input id="nameInput" maxlength="20" aria-label="Your name" placeholder="Your name">
+</div>
+<div id="reacts" class="ui" role="toolbar" aria-label="Reactions">
+  <button data-emoji="1" aria-label="Send heart">❤️</button>
+  <button data-emoji="2" aria-label="Send wave">👋</button>
+  <button data-emoji="3" aria-label="Send laugh">😂</button>
+  <button data-emoji="4" aria-label="Send party">🎉</button>
+  <button data-emoji="5" aria-label="Send thumbs up">👍</button>
+  <button id="chatBtn" aria-label="Chat from your cursor">💬</button>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script type="module">
+  // Trystero BitTorrent WebSocket Trackers (standard port 443 wss://, never rate-limits SDP offers)
+  // + BroadcastChannel for instant local tab sync
+  import { joinRoom, getRelaySockets } from "https://cdn.jsdelivr.net/npm/trystero@0.21.5/torrent/+esm";
+
+  const ROOM_ID = "shared-cursors-main";
+  const APP_ID = "vercel-shared-cursors-v1";
+
+  const EMOJI = { 1: "❤️", 2: "👋", 3: "😂", 4: "🎉", 5: "👍" };
+  const EMOJI_SET = new Set(Object.values(EMOJI));
+
+  const adjectives = ["Swift", "Quiet", "Brave", "Sunny", "Lucky", "Mellow", "Zesty", "Plucky", "Cosmic", "Fuzzy"];
+  const animals = ["Otter", "Fox", "Heron", "Panda", "Lynx", "Gecko", "Moth", "Finch", "Seal", "Wombat"];
+  const colors = ["#d946ef", "#8b5cf6", "#3b82f6", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899"];
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const randomName = () => pick(adjectives) + " " + pick(animals);
+
+  // Profanity and inappropriate-content filter
+  const STRONG = ["fuck", "shit", "cunt", "nigger", "nigga", "faggot", "bitch", "whore", "slut",
+                  "asshole", "dickhead", "cocksuck", "blowjob"];
+  const WEAK = ["ass", "arse", "dick", "cock", "pussy", "piss", "bastard", "porn", "sex", "nude",
+                "naked", "boob", "tit", "penis", "vagina", "anal", "rape", "cum", "horny", "hentai",
+                "retard", "nazi", "kys", "wank", "twat", "pedo", "tranny", "chink", "kike", "spic",
+                "fag", "dyke", "nsfw", "xxx"];
+  const EXCEPTIONS = new Set(["scunthorpe", "shiitake", "shitake", "niggardly"]);
+
+  const rx = w => w.split("").map(ch => ch + "+").join("");
+  const STRONG_RE = new RegExp(STRONG.map(rx).join("|"), "i");
+  const WEAK_RE = new RegExp(`\b(?:${WEAK.map(rx).join("|")})(?:s|es|ed|ing|y|er)?\b`, "i");
+
+  function cleanText(raw, fallback = "***") {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim().slice(0, 80);
+    if (!trimmed) return "";
+    const words = trimmed.split(/\s+/);
+    const cleaned = words.map(word => {
+      const bare = word.toLowerCase().replace(/[^a-z]/g, "");
+      if (!bare || EXCEPTIONS.has(bare)) return word;
+      if (STRONG_RE.test(bare) || WEAK_RE.test(bare)) {
+        return "*".repeat(Math.max(3, word.length));
+      }
+      return word;
+    });
+    const out = cleaned.join(" ");
+    return out === trimmed ? trimmed : (fallback === null ? out : out);
+  }
+
+  // Local state & UI setup
+  const countEl = document.getElementById("count");
+  const nameInput = document.getElementById("nameInput");
+  const toastEl = document.getElementById("toast");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+  }
+
+  const savedName = localStorage.getItem("cursor_name");
+  let myName = cleanText(savedName || "", null) || randomName();
+  let myColor = localStorage.getItem("cursor_color") || pick(colors);
+  localStorage.setItem("cursor_name", myName);
+  localStorage.setItem("cursor_color", myColor);
+  nameInput.value = myName;
+
+  let myX = innerWidth / 2;
+  let myY = innerHeight / 2;
+  let isTyping = false;
+  let activeMenu = null;
+  let relayConnected = false;
+
+  const peers = new Map();
+  const blockedPeers = new Set();
+  const mutedPeers = new Set();
+
+  function createCursorEl(name, color, isSelf = false) {
+    const el = document.createElement("div");
+    el.className = "cursor";
+    el.innerHTML = `
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M4 2L20 10.5L12.5 13L9.5 20.5L4 2Z" fill="${color}" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
+      </svg>
+      <div class="label" style="background:${color}"></div>
+      ${isSelf
+        ? `<input class="bubble off" maxlength="80" placeholder="Say something…" aria-label="Chat message"><div class="bubble off" id="selfBubble" style="background:${color}"></div>`
+        : `<div class="bubble off" style="background:${color}"></div>`
+      }
+    `;
+    el.querySelector(".label").textContent = name;
+    if (isSelf) {
+      el.querySelector("input.bubble").style.background = color;
+    }
+    document.body.appendChild(el);
+    return el;
+  }
+
+  const selfEl = createCursorEl(myName, myColor, true);
+  const selfInput = selfEl.querySelector("input.bubble");
+  const selfBubble = selfEl.querySelector("#selfBubble");
+  let selfBubbleTimer = null;
+
+  function setCursorPos(el, x, y) {
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+  }
+  setCursorPos(selfEl, myX, myY);
+
+  function showBubble(bubbleEl, text, timerRefSetter) {
+    bubbleEl.textContent = text;
+    bubbleEl.classList.remove("off");
+    timerRefSetter(setTimeout(() => bubbleEl.classList.add("off"), 5000));
+  }
+
+  function spawnRipple(x, y, color) {
+    const r = document.createElement("div");
+    r.className = "ripple";
+    r.style.left = x + "px";
+    r.style.top = y + "px";
+    r.style.borderColor = color;
+    document.body.appendChild(r);
+    setTimeout(() => r.remove(), 750);
+  }
+
+  function spawnFloat(x, y, emoji) {
+    const f = document.createElement("div");
+    f.className = "float";
+    f.textContent = emoji;
+    f.style.left = x + "px";
+    f.style.top = y + "px";
+    document.body.appendChild(f);
+    setTimeout(() => f.remove(), 1650);
+  }
+
+  function updateOnlineCount() {
+    const visiblePeers = [...peers.keys()].filter(id => !blockedPeers.has(id)).length;
+    const total = visiblePeers + 1;
+    if (!relayConnected && visiblePeers === 0) {
+      countEl.textContent = "Connecting…";
+    } else {
+      countEl.textContent = total === 1 ? "1 online" : `${total} online`;
+    }
+  }
+
+  // Join via Trystero Torrent WebSocket trackers (port 443 wss://, built specifically for WebRTC signaling)
+  const room = joinRoom(
+    {
+      appId: APP_ID,
+      trackerUrls: [
+        "wss://tracker.openwebtorrent.com",
+        "wss://tracker.webtorrent.dev",
+        "wss://tracker.btorrent.xyz",
+        "wss://tracker.files.fm:7073/announce"
+      ]
+    },
+    ROOM_ID
+  );
+
+  // Check tracker socket states so #count updates from "Connecting…" as soon as a tracker opens
+  const relayCheck = setInterval(() => {
+    const sockets = Object.values(getRelaySockets());
+    if (sockets.some(ws => ws && ws.readyState === 1)) {
+      relayConnected = true;
+      updateOnlineCount();
+      clearInterval(relayCheck);
+    }
+  }, 300);
+
+  const [sendMove, onMove] = room.makeAction("move");
+  const [sendInfo, onInfo] = room.makeAction("info");
+  const [sendRipple, onRipple] = room.makeAction("ripple");
+  const [sendReact, onReact] = room.makeAction("react");
+  const [sendChat, onChat] = room.makeAction("chat");
+  const [sendPing, onPing] = room.makeAction("ping");
+
+  function getOrCreatePeer(peerId) {
+    if (peers.has(peerId)) return peers.get(peerId);
+    const color = pick(colors);
+    const name = "Visitor";
+    const el = createCursorEl(name, color, false);
+    const state = {
+      id: peerId,
+      name,
+      color,
+      el,
+      x: innerWidth / 2,
+      y: innerHeight / 2,
+      bubbleTimer: null
+    };
+    setCursorPos(el, state.x, state.y);
+    peers.set(peerId, state);
+    relayConnected = true;
+    updateOnlineCount();
+    return state;
+  }
+
+  room.onPeerJoin(peerId => {
+    if (blockedPeers.has(peerId)) return;
+    getOrCreatePeer(peerId);
+    sendInfo({ name: myName, color: myColor }, peerId);
+    sendMove({ nx: +(myX / innerWidth).toFixed(4), ny: +(myY / innerHeight).toFixed(4) }, peerId);
+    updateOnlineCount();
+  });
+
+  room.onPeerLeave(peerId => {
+    const p = peers.get(peerId);
+    if (p) {
+      p.el.remove();
+      peers.delete(peerId);
+      updateOnlineCount();
+    }
+  });
+
+  onInfo((data, peerId) => {
+    if (blockedPeers.has(peerId) || !data) return;
+    const p = getOrCreatePeer(peerId);
+    if (typeof data.name === "string") {
+      p.name = cleanText(data.name.slice(0, 20), null) || "Visitor";
+      p.el.querySelector(".label").textContent = p.name;
+    }
+    if (typeof data.color === "string" && /^#[0-9a-fA-F]{6}$/.test(data.color)) {
+      p.color = data.color;
+      p.el.querySelector("path").setAttribute("fill", p.color);
+      p.el.querySelector(".label").style.background = p.color;
+      p.el.querySelector(".bubble").style.background = p.color;
+    }
+  });
+
+  onMove((data, peerId) => {
+    if (blockedPeers.has(peerId) || !data) return;
+    const p = getOrCreatePeer(peerId);
+    p.x = Math.max(0, Math.min(innerWidth, data.nx * innerWidth));
+    p.y = Math.max(0, Math.min(innerHeight, data.ny * innerHeight));
+    setCursorPos(p.el, p.x, p.y);
+  });
+
+  onRipple((data, peerId) => {
+    if (blockedPeers.has(peerId) || !data) return;
+    const p = getOrCreatePeer(peerId);
+    const x = data.nx * innerWidth;
+    const y = data.ny * innerHeight;
+    spawnRipple(x, y, p.color);
+  });
+
+  onReact((data, peerId) => {
+    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
+    if (!EMOJI_SET.has(data.emoji)) return;
+    const x = data.nx * innerWidth;
+    const y = data.ny * innerHeight;
+    spawnFloat(x, y, data.emoji);
+  });
+
+  onChat((data, peerId) => {
+    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
+    const p = getOrCreatePeer(peerId);
+    const safeMsg = cleanText(data.text, null);
+    if (!safeMsg) return;
+    const bubble = p.el.querySelector(".bubble");
+    clearTimeout(p.bubbleTimer);
+    showBubble(bubble, safeMsg, t => (p.bubbleTimer = t));
+  });
+
+  onPing((data, peerId) => {
+    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
+    const p = peers.get(peerId);
+    const sender = p ? p.name : "Someone";
+    if (data.kind === "wave") {
+      spawnFloat(myX, myY, "👋");
+      showToast(`${sender} waved at you!`);
+    } else if (data.kind === "nudge") {
+      spawnRipple(myX, myY, p ? p.color : myColor);
+      showToast(`${sender} nudged your cursor!`);
+    } else if (data.kind === "dm" && typeof data.text === "string") {
+      const safe = cleanText(data.text, null);
+      if (safe) showToast(`${sender}: ${safe}`);
+    }
+  });
+
+  // Local interactions
+  let lastSent = 0;
+  function handlePointerMove(x, y) {
+    myX = x;
+    myY = y;
+    setCursorPos(selfEl, myX, myY);
+
+    const now = performance.now();
+    if (now - lastSent > 33) {
+      lastSent = now;
+      sendMove({
+        nx: +(myX / innerWidth).toFixed(4),
+        ny: +(myY / innerHeight).toFixed(4)
+      });
+    }
+  }
+
+  window.addEventListener("pointermove", e => handlePointerMove(e.clientX, e.clientY));
+
+  document.addEventListener("mouseleave", () => selfEl.classList.add("hidden"));
+  document.addEventListener("mouseenter", () => selfEl.classList.remove("hidden"));
+
+  function closeMenu() {
+    if (activeMenu) {
+      activeMenu.remove();
+      activeMenu = null;
+    }
+  }
+
+  window.addEventListener("pointerdown", e => {
+    if (activeMenu && !activeMenu.contains(e.target)) {
+      closeMenu();
+    }
+    if (e.target.closest(".ui") || e.target.closest(".menu") || e.target === selfInput) return;
+    if (e.button !== 0) return;
+
+    spawnRipple(e.clientX, e.clientY, myColor);
+    sendRipple({
+      nx: +(e.clientX / innerWidth).toFixed(4),
+      ny: +(e.clientY / innerHeight).toFixed(4)
+    });
+  });
+
+  function sendEmojiReaction(key) {
+    const emoji = EMOJI[key];
+    if (!emoji) return;
+    spawnFloat(myX, myY, emoji);
+    sendReact({
+      emoji,
+      nx: +(myX / innerWidth).toFixed(4),
+      ny: +(myY / innerHeight).toFixed(4)
+    });
+  }
+
+  document.querySelectorAll("#reacts button[data-emoji]").forEach(btn => {
+    btn.addEventListener("click", () => sendEmojiReaction(btn.dataset.emoji));
+  });
+
+  nameInput.addEventListener("input", () => {
+    const cleaned = cleanText(nameInput.value.slice(0, 20), null) || "Visitor";
+    myName = cleaned;
+    selfEl.querySelector(".label").textContent = myName;
+    localStorage.setItem("cursor_name", myName);
+    sendInfo({ name: myName, color: myColor });
+  });
+
+  function openCursorChat() {
+    if (isTyping) return;
+    isTyping = true;
+    selfBubble.classList.add("off");
+    selfInput.value = "";
+    selfInput.classList.remove("off");
+    selfInput.focus();
+  }
+
+  function closeCursorChat(submit) {
+    if (!isTyping) return;
+    isTyping = false;
+    const raw = selfInput.value;
+    selfInput.classList.add("off");
+    selfInput.blur();
+
+    if (submit) {
+      const safe = cleanText(raw, null);
+      if (safe) {
+        sendChat({ text: safe });
+        clearTimeout(selfBubbleTimer);
+        showBubble(selfBubble, safe, t => (selfBubbleTimer = t));
+      }
+    }
+  }
+
+  document.getElementById("chatBtn").addEventListener("click", () => {
+    isTyping ? closeCursorChat(true) : openCursorChat();
+  });
+
+  selfInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCursorChat(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCursorChat(false);
+    }
+  });
+
+  selfInput.addEventListener("blur", () => {
+    if (isTyping) closeCursorChat(false);
+  });
+
+  window.addEventListener("keydown", e => {
+    if (document.activeElement === nameInput || isTyping || activeMenu) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      openCursorChat();
+    } else if (EMOJI[e.key]) {
+      sendEmojiReaction(e.key);
+    }
+  });
+
+  window.addEventListener("contextmenu", e => {
+    if (e.target.closest(".ui")) return;
+    e.preventDefault();
+    closeMenu();
+
+    let nearest = null;
+    let bestDist = 70;
+    peers.forEach(p => {
+      if (blockedPeers.has(p.id)) return;
+      const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = p;
+      }
+    });
+
+    if (!nearest) return;
+
+    const menu = document.createElement("div");
+    menu.className = "menu";
+    menu.style.left = Math.min(innerWidth - 210, e.clientX) + "px";
+    menu.style.top = Math.min(innerHeight - 220, e.clientY) + "px";
+
+    const isMuted = mutedPeers.has(nearest.id);
+    menu.innerHTML = `
+      <div class="title"></div>
+      <button data-act="wave">👋 Wave</button>
+      <button data-act="nudge">✨ Nudge cursor</button>
+      <form>
+        <input maxlength="60" placeholder="Quick note…" aria-label="Send quick note">
+        <button type="submit">Send</button>
+      </form>
+      <button data-act="mute">${isMuted ? "🔊 Unmute" : "🔇 Mute reactions & chat"}</button>
+      <button data-act="block" class="danger">🚫 Hide cursor</button>
+    `;
+    menu.querySelector(".title").textContent = nearest.name;
+
+    menu.querySelector('[data-act="wave"]').addEventListener("click", () => {
+      sendPing({ kind: "wave" }, nearest.id);
+      spawnFloat(nearest.x, nearest.y, "👋");
+      closeMenu();
+    });
+
+    menu.querySelector('[data-act="nudge"]').addEventListener("click", () => {
+      sendPing({ kind: "nudge" }, nearest.id);
+      spawnRipple(nearest.x, nearest.y, myColor);
+      closeMenu();
+    });
+
+    menu.querySelector("form").addEventListener("submit", ev => {
+      ev.preventDefault();
+      const inp = menu.querySelector("input");
+      const safe = cleanText(inp.value, null);
+      if (safe) {
+        sendPing({ kind: "dm", text: safe }, nearest.id);
+        showToast(`Sent note to ${nearest.name}`);
+      }
+      closeMenu();
+    });
+
+    menu.querySelector('[data-act="mute"]').addEventListener("click", () => {
+      if (mutedPeers.has(nearest.id)) {
+        mutedPeers.delete(nearest.id);
+        showToast(`Unmuted ${nearest.name}`);
+      } else {
+        mutedPeers.add(nearest.id);
+        nearest.el.querySelector(".bubble").classList.add("off");
+        showToast(`Muted ${nearest.name}`);
+      }
+      closeMenu();
+    });
+
+    menu.querySelector('[data-act="block"]').addEventListener("click", () => {
+      blockedPeers.add(nearest.id);
+      nearest.el.remove();
+      peers.delete(nearest.id);
+      updateOnlineCount();
+      showToast(`Hidden ${nearest.name}`);
+      closeMenu();
+    });
+
+    document.body.appendChild(menu);
+    activeMenu = menu;
+  });
+</script>
+</body>
+</html>
