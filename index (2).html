@@ -69,6 +69,24 @@
   .ui button:hover { background: var(--bg); }
   .ui button:focus-visible, #nameInput:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
+  #newIdBtn {
+    width: auto;
+    height: auto;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--ink);
+    color: var(--bg);
+    font: inherit;
+    font-size: .8rem;
+    font-weight: 600;
+    display: none;
+    white-space: nowrap;
+  }
+  #newIdBtn:hover {
+    opacity: .88;
+    background: var(--ink);
+  }
+
   /* Right-click menu */
   .menu {
     position: fixed; z-index: 40;
@@ -156,6 +174,7 @@
 <div id="bar" class="ui">
   <span id="count">Connecting…</span>
   <input id="nameInput" maxlength="20" aria-label="Your name" placeholder="Your name">
+  <button id="newIdBtn" type="button" aria-label="Generate new identity">New Identity</button>
 </div>
 <div id="reacts" class="ui" role="toolbar" aria-label="Reactions">
   <button data-emoji="1" aria-label="Send heart">❤️</button>
@@ -167,13 +186,6 @@
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 
-<!-- Multi-Service Parallel Real-Time Engine:
-     Runs 4 completely independent real-time services simultaneously so whichever
-     protocol your school/device network allows connects automatically:
-     1) GunDB Decentralized Graph Relay (pure HTTPS/WSS port 443, NO WebRTC needed)
-     2) PubNub Global Pub/Sub (pure HTTPS long-poll & port 443 TLS, NO WebRTC or WebSockets needed!)
-     3) Trystero WebTorrent WebRTC Mesh (P2P over WSS trackers)
-     4) BroadcastChannel (instant same-browser multi-tab sync) -->
 <script src="https://cdn.jsdelivr.net/npm/gun/gun.js"></script>
 <script src="https://cdn.pubnub.com/sdk/javascript/pubnub.8.2.8.min.js"></script>
 
@@ -222,6 +234,7 @@
   // Local state & UI setup
   const countEl = document.getElementById("count");
   const nameInput = document.getElementById("nameInput");
+  const newIdBtn = document.getElementById("newIdBtn");
   const toastEl = document.getElementById("toast");
 
   let toastTimer = null;
@@ -232,13 +245,20 @@
     toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
   }
 
-  const myPeerId = "p_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  const makePeerId = () => "p_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+  let myPeerId = makePeerId();
   const savedName = localStorage.getItem("cursor_name");
   let myName = cleanText(savedName || "", null) || randomName();
   let myColor = localStorage.getItem("cursor_color") || pick(colors);
   localStorage.setItem("cursor_name", myName);
   localStorage.setItem("cursor_color", myColor);
   nameInput.value = myName;
+
+  function syncNewIdButtonVisibility() {
+    const isAdminName = myName.trim().toLowerCase() === "wcbproductions";
+    newIdBtn.style.display = isAdminName ? "inline-flex" : "none";
+  }
+  syncNewIdButtonVisibility();
 
   let myX = innerWidth / 2;
   let myY = innerHeight / 2;
@@ -342,7 +362,6 @@
     peers.set(peerId, state);
     updateOnlineCount();
 
-    // Introduce ourselves right away so the newcomer sees our cursor
     sendAll({
       t: "info",
       name: myName,
@@ -353,7 +372,6 @@
     return state;
   }
 
-  // Remove peers that haven't sent anything in 15 seconds
   setInterval(() => {
     const now = Date.now();
     let removed = false;
@@ -367,7 +385,6 @@
     if (removed) updateOnlineCount();
   }, 3000);
 
-  // Deduplicated incoming packet handler shared across all services
   function onPacket(data) {
     if (!data || typeof data !== "object") return;
     if (!data.pid || data.pid === myPeerId) return;
@@ -465,19 +482,43 @@
     });
   }
 
-  // =========================================================================
-  // SERVICE 1: BroadcastChannel (Instant local tab sync)
-  // =========================================================================
+  // New Identity action (visible only when name is wcbproductions)
+  newIdBtn.addEventListener("click", () => {
+    sendAll({ t: "leave" });
+    myPeerId = makePeerId();
+    myName = randomName();
+    myColor = pick(colors);
+
+    localStorage.setItem("cursor_name", myName);
+    localStorage.setItem("cursor_color", myColor);
+    nameInput.value = myName;
+
+    selfEl.querySelector("path").setAttribute("fill", myColor);
+    selfEl.querySelector(".label").style.background = myColor;
+    selfEl.querySelector(".label").textContent = myName;
+    selfInput.style.background = myColor;
+    selfBubble.style.background = myColor;
+
+    syncNewIdButtonVisibility();
+
+    sendAll({
+      t: "info",
+      name: myName,
+      color: myColor,
+      nx: +(myX / innerWidth).toFixed(4),
+      ny: +(myY / innerHeight).toFixed(4)
+    });
+    showToast(`New identity: ${myName}`);
+  });
+
+  // SERVICE 1: BroadcastChannel
   try {
     const bc = new BroadcastChannel(ROOM_ID);
     bc.onmessage = e => onPacket(e.data);
     senders.push(pkt => bc.postMessage(pkt));
   } catch {}
 
-  // =========================================================================
-  // SERVICE 2: PubNub Pure HTTPS Long-Polling Pub/Sub (Port 443 HTTPS)
-  // Works even when WebSockets AND WebRTC are completely blocked by firewalls!
-  // =========================================================================
+  // SERVICE 2: PubNub Pure HTTPS Long-Polling Pub/Sub
   try {
     if (window.PubNub) {
       const pn = new PubNub({
@@ -511,9 +552,7 @@
     }
   } catch {}
 
-  // =========================================================================
-  // SERVICE 3: GunDB Decentralized Relay Peers (Port 443 WSS)
-  // =========================================================================
+  // SERVICE 3: GunDB Decentralized Relay Peers
   try {
     if (window.Gun) {
       const gun = Gun({
@@ -531,7 +570,6 @@
           try { onPacket(JSON.parse(val.json)); } catch {}
         }
       });
-      // Mark active if Gun establishes a peer socket
       setTimeout(() => {
         const meshPeers = gun._.opt.peers || {};
         if (Object.values(meshPeers).some(p => p && p.wire && p.wire.readyState === 1)) {
@@ -545,9 +583,7 @@
     }
   } catch {}
 
-  // =========================================================================
   // SERVICE 4: Trystero WebRTC Mesh (WebTorrent Trackers)
-  // =========================================================================
   import("https://cdn.jsdelivr.net/npm/trystero@0.21.5/torrent/+esm")
     .then(({ joinRoom, getRelaySockets }) => {
       const room = joinRoom({ appId: "cursorview-v3" }, ROOM_ID);
@@ -576,7 +612,6 @@
     })
     .catch(() => {});
 
-  // Heartbeat every 4 seconds so everyone sees each other even before moving mouse
   setInterval(() => {
     sendAll({
       t: "heartbeat",
@@ -591,9 +626,7 @@
     sendAll({ t: "leave" });
   });
 
-  // =========================================================================
   // Local interactions
-  // =========================================================================
   let lastSent = 0;
   function handlePointerMove(x, y) {
     myX = x;
@@ -663,6 +696,7 @@
     myName = cleaned;
     selfEl.querySelector(".label").textContent = myName;
     localStorage.setItem("cursor_name", myName);
+    syncNewIdButtonVisibility();
     sendAll({
       t: "info",
       name: myName,
