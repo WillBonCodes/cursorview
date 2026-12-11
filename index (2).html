@@ -167,13 +167,18 @@
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script type="module">
-  // Trystero BitTorrent WebSocket Trackers (standard port 443 wss://, never rate-limits SDP offers)
-  // + BroadcastChannel for instant local tab sync
-  import { joinRoom, getRelaySockets } from "https://cdn.jsdelivr.net/npm/trystero@0.21.5/torrent/+esm";
+<!-- Multi-Service Parallel Real-Time Engine:
+     Runs 4 completely independent real-time services simultaneously so whichever
+     protocol your school/device network allows connects automatically:
+     1) GunDB Decentralized Graph Relay (pure HTTPS/WSS port 443, NO WebRTC needed)
+     2) PubNub Global Pub/Sub (pure HTTPS long-poll & port 443 TLS, NO WebRTC or WebSockets needed!)
+     3) Trystero WebTorrent WebRTC Mesh (P2P over WSS trackers)
+     4) BroadcastChannel (instant same-browser multi-tab sync) -->
+<script src="https://cdn.jsdelivr.net/npm/gun/gun.js"></script>
+<script src="https://cdn.pubnub.com/sdk/javascript/pubnub.8.2.8.min.js"></script>
 
-  const ROOM_ID = "shared-cursors-main";
-  const APP_ID = "vercel-shared-cursors-v1";
+<script type="module">
+  const ROOM_ID = "cursorview-vercel-shared-room-v3";
 
   const EMOJI = { 1: "❤️", 2: "👋", 3: "😂", 4: "🎉", 5: "👍" };
   const EMOJI_SET = new Set(Object.values(EMOJI));
@@ -227,6 +232,7 @@
     toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
   }
 
+  const myPeerId = "p_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   const savedName = localStorage.getItem("cursor_name");
   let myName = cleanText(savedName || "", null) || randomName();
   let myColor = localStorage.getItem("cursor_color") || pick(colors);
@@ -238,11 +244,12 @@
   let myY = innerHeight / 2;
   let isTyping = false;
   let activeMenu = null;
-  let relayConnected = false;
+  const activeServices = new Set();
 
   const peers = new Map();
   const blockedPeers = new Set();
   const mutedPeers = new Set();
+  const seenMsgIds = new Set();
 
   function createCursorEl(name, color, isSelf = false) {
     const el = document.createElement("div");
@@ -304,46 +311,20 @@
   function updateOnlineCount() {
     const visiblePeers = [...peers.keys()].filter(id => !blockedPeers.has(id)).length;
     const total = visiblePeers + 1;
-    if (!relayConnected && visiblePeers === 0) {
+    if (activeServices.size === 0 && visiblePeers === 0) {
       countEl.textContent = "Connecting…";
     } else {
-      countEl.textContent = total === 1 ? "1 online" : `${total} online`;
+      const via = [...activeServices][0] || "Live";
+      countEl.textContent = total === 1 ? `1 online (${via})` : `${total} online`;
     }
   }
 
-  // Join via Trystero Torrent WebSocket trackers (port 443 wss://, built specifically for WebRTC signaling)
-  const room = joinRoom(
-    {
-      appId: APP_ID,
-      trackerUrls: [
-        "wss://tracker.openwebtorrent.com",
-        "wss://tracker.webtorrent.dev",
-        "wss://tracker.btorrent.xyz",
-        "wss://tracker.files.fm:7073/announce"
-      ]
-    },
-    ROOM_ID
-  );
-
-  // Check tracker socket states so #count updates from "Connecting…" as soon as a tracker opens
-  const relayCheck = setInterval(() => {
-    const sockets = Object.values(getRelaySockets());
-    if (sockets.some(ws => ws && ws.readyState === 1)) {
-      relayConnected = true;
-      updateOnlineCount();
-      clearInterval(relayCheck);
-    }
-  }, 300);
-
-  const [sendMove, onMove] = room.makeAction("move");
-  const [sendInfo, onInfo] = room.makeAction("info");
-  const [sendRipple, onRipple] = room.makeAction("ripple");
-  const [sendReact, onReact] = room.makeAction("react");
-  const [sendChat, onChat] = room.makeAction("chat");
-  const [sendPing, onPing] = room.makeAction("ping");
-
   function getOrCreatePeer(peerId) {
-    if (peers.has(peerId)) return peers.get(peerId);
+    if (peers.has(peerId)) {
+      const existing = peers.get(peerId);
+      existing.lastSeen = Date.now();
+      return existing;
+    }
     const color = pick(colors);
     const name = "Visitor";
     const el = createCursorEl(name, color, false);
@@ -354,98 +335,265 @@
       el,
       x: innerWidth / 2,
       y: innerHeight / 2,
+      lastSeen: Date.now(),
       bubbleTimer: null
     };
     setCursorPos(el, state.x, state.y);
     peers.set(peerId, state);
-    relayConnected = true;
     updateOnlineCount();
+
+    // Introduce ourselves right away so the newcomer sees our cursor
+    sendAll({
+      t: "info",
+      name: myName,
+      color: myColor,
+      nx: +(myX / innerWidth).toFixed(4),
+      ny: +(myY / innerHeight).toFixed(4)
+    });
     return state;
   }
 
-  room.onPeerJoin(peerId => {
-    if (blockedPeers.has(peerId)) return;
-    getOrCreatePeer(peerId);
-    sendInfo({ name: myName, color: myColor }, peerId);
-    sendMove({ nx: +(myX / innerWidth).toFixed(4), ny: +(myY / innerHeight).toFixed(4) }, peerId);
-    updateOnlineCount();
-  });
+  // Remove peers that haven't sent anything in 15 seconds
+  setInterval(() => {
+    const now = Date.now();
+    let removed = false;
+    peers.forEach((p, id) => {
+      if (now - p.lastSeen > 15000) {
+        p.el.remove();
+        peers.delete(id);
+        removed = true;
+      }
+    });
+    if (removed) updateOnlineCount();
+  }, 3000);
 
-  room.onPeerLeave(peerId => {
-    const p = peers.get(peerId);
-    if (p) {
-      p.el.remove();
-      peers.delete(peerId);
-      updateOnlineCount();
+  // Deduplicated incoming packet handler shared across all services
+  function onPacket(data) {
+    if (!data || typeof data !== "object") return;
+    if (!data.pid || data.pid === myPeerId) return;
+    if (blockedPeers.has(data.pid)) return;
+    if (data.ts && Math.abs(Date.now() - data.ts) > 30000) return;
+
+    if (data.mid) {
+      if (seenMsgIds.has(data.mid)) return;
+      seenMsgIds.add(data.mid);
+      if (seenMsgIds.size > 800) {
+        const oldest = seenMsgIds.values().next().value;
+        seenMsgIds.delete(oldest);
+      }
     }
-  });
 
-  onInfo((data, peerId) => {
-    if (blockedPeers.has(peerId) || !data) return;
+    const peerId = data.pid;
+
+    if (data.t === "leave") {
+      const p = peers.get(peerId);
+      if (p) {
+        p.el.remove();
+        peers.delete(peerId);
+        updateOnlineCount();
+      }
+      return;
+    }
+
     const p = getOrCreatePeer(peerId);
+
     if (typeof data.name === "string") {
-      p.name = cleanText(data.name.slice(0, 20), null) || "Visitor";
-      p.el.querySelector(".label").textContent = p.name;
+      const cleanName = cleanText(data.name.slice(0, 20), null) || "Visitor";
+      if (p.name !== cleanName) {
+        p.name = cleanName;
+        p.el.querySelector(".label").textContent = p.name;
+      }
     }
+
     if (typeof data.color === "string" && /^#[0-9a-fA-F]{6}$/.test(data.color)) {
-      p.color = data.color;
-      p.el.querySelector("path").setAttribute("fill", p.color);
-      p.el.querySelector(".label").style.background = p.color;
-      p.el.querySelector(".bubble").style.background = p.color;
+      if (p.color !== data.color) {
+        p.color = data.color;
+        p.el.querySelector("path").setAttribute("fill", p.color);
+        p.el.querySelector(".label").style.background = p.color;
+        p.el.querySelector(".bubble").style.background = p.color;
+      }
     }
-  });
 
-  onMove((data, peerId) => {
-    if (blockedPeers.has(peerId) || !data) return;
-    const p = getOrCreatePeer(peerId);
-    p.x = Math.max(0, Math.min(innerWidth, data.nx * innerWidth));
-    p.y = Math.max(0, Math.min(innerHeight, data.ny * innerHeight));
-    setCursorPos(p.el, p.x, p.y);
-  });
-
-  onRipple((data, peerId) => {
-    if (blockedPeers.has(peerId) || !data) return;
-    const p = getOrCreatePeer(peerId);
-    const x = data.nx * innerWidth;
-    const y = data.ny * innerHeight;
-    spawnRipple(x, y, p.color);
-  });
-
-  onReact((data, peerId) => {
-    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
-    if (!EMOJI_SET.has(data.emoji)) return;
-    const x = data.nx * innerWidth;
-    const y = data.ny * innerHeight;
-    spawnFloat(x, y, data.emoji);
-  });
-
-  onChat((data, peerId) => {
-    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
-    const p = getOrCreatePeer(peerId);
-    const safeMsg = cleanText(data.text, null);
-    if (!safeMsg) return;
-    const bubble = p.el.querySelector(".bubble");
-    clearTimeout(p.bubbleTimer);
-    showBubble(bubble, safeMsg, t => (p.bubbleTimer = t));
-  });
-
-  onPing((data, peerId) => {
-    if (blockedPeers.has(peerId) || mutedPeers.has(peerId) || !data) return;
-    const p = peers.get(peerId);
-    const sender = p ? p.name : "Someone";
-    if (data.kind === "wave") {
-      spawnFloat(myX, myY, "👋");
-      showToast(`${sender} waved at you!`);
-    } else if (data.kind === "nudge") {
-      spawnRipple(myX, myY, p ? p.color : myColor);
-      showToast(`${sender} nudged your cursor!`);
-    } else if (data.kind === "dm" && typeof data.text === "string") {
-      const safe = cleanText(data.text, null);
-      if (safe) showToast(`${sender}: ${safe}`);
+    if (typeof data.nx === "number" && typeof data.ny === "number") {
+      p.x = Math.max(0, Math.min(innerWidth, data.nx * innerWidth));
+      p.y = Math.max(0, Math.min(innerHeight, data.ny * innerHeight));
+      setCursorPos(p.el, p.x, p.y);
     }
+
+    if (data.t === "ripple") {
+      spawnRipple(p.x, p.y, p.color);
+    } else if (data.t === "react") {
+      if (!mutedPeers.has(peerId) && EMOJI_SET.has(data.emoji)) {
+        spawnFloat(p.x, p.y, data.emoji);
+      }
+    } else if (data.t === "chat") {
+      if (!mutedPeers.has(peerId)) {
+        const safeMsg = cleanText(data.text, null);
+        if (safeMsg) {
+          const bubble = p.el.querySelector(".bubble");
+          clearTimeout(p.bubbleTimer);
+          showBubble(bubble, safeMsg, t => (p.bubbleTimer = t));
+        }
+      }
+    } else if (data.t === "ping" && data.to === myPeerId) {
+      if (!mutedPeers.has(peerId)) {
+        if (data.kind === "wave") {
+          spawnFloat(myX, myY, "👋");
+          showToast(`${p.name} waved at you!`);
+        } else if (data.kind === "nudge") {
+          spawnRipple(myX, myY, p.color);
+          showToast(`${p.name} nudged your cursor!`);
+        } else if (data.kind === "dm" && typeof data.text === "string") {
+          const safe = cleanText(data.text, null);
+          if (safe) showToast(`${p.name}: ${safe}`);
+        }
+      }
+    }
+  }
+
+  const senders = [];
+  function sendAll(payload) {
+    const packet = {
+      ...payload,
+      pid: myPeerId,
+      mid: Math.random().toString(36).slice(2, 11),
+      ts: Date.now()
+    };
+    seenMsgIds.add(packet.mid);
+    senders.forEach(fn => {
+      try { fn(packet); } catch {}
+    });
+  }
+
+  // =========================================================================
+  // SERVICE 1: BroadcastChannel (Instant local tab sync)
+  // =========================================================================
+  try {
+    const bc = new BroadcastChannel(ROOM_ID);
+    bc.onmessage = e => onPacket(e.data);
+    senders.push(pkt => bc.postMessage(pkt));
+  } catch {}
+
+  // =========================================================================
+  // SERVICE 2: PubNub Pure HTTPS Long-Polling Pub/Sub (Port 443 HTTPS)
+  // Works even when WebSockets AND WebRTC are completely blocked by firewalls!
+  // =========================================================================
+  try {
+    if (window.PubNub) {
+      const pn = new PubNub({
+        publishKey: "demo",
+        subscribeKey: "demo",
+        userId: myPeerId,
+        ssl: true
+      });
+      pn.addListener({
+        status: s => {
+          if (s.category === "PNConnectedCategory") {
+            activeServices.add("HTTPS");
+            updateOnlineCount();
+            sendAll({
+              t: "info",
+              name: myName,
+              color: myColor,
+              nx: +(myX / innerWidth).toFixed(4),
+              ny: +(myY / innerHeight).toFixed(4)
+            });
+          }
+        },
+        message: m => {
+          if (m && m.message) onPacket(m.message);
+        }
+      });
+      pn.subscribe({ channels: [ROOM_ID] });
+      senders.push(pkt => {
+        pn.publish({ channel: ROOM_ID, message: pkt }).catch(() => {});
+      });
+    }
+  } catch {}
+
+  // =========================================================================
+  // SERVICE 3: GunDB Decentralized Relay Peers (Port 443 WSS)
+  // =========================================================================
+  try {
+    if (window.Gun) {
+      const gun = Gun({
+        peers: [
+          "https://gun-manhattan.herokuapp.com/gun",
+          "https://relay.peer.ooo/gun",
+          "https://gun-us.herokuapp.com/gun"
+        ],
+        localStorage: false,
+        radisk: false
+      });
+      const roomNode = gun.get(ROOM_ID);
+      roomNode.map().on(val => {
+        if (val && typeof val.json === "string") {
+          try { onPacket(JSON.parse(val.json)); } catch {}
+        }
+      });
+      // Mark active if Gun establishes a peer socket
+      setTimeout(() => {
+        const meshPeers = gun._.opt.peers || {};
+        if (Object.values(meshPeers).some(p => p && p.wire && p.wire.readyState === 1)) {
+          activeServices.add("Gun");
+          updateOnlineCount();
+        }
+      }, 1500);
+      senders.push(pkt => {
+        roomNode.get(pkt.pid).put({ json: JSON.stringify(pkt) });
+      });
+    }
+  } catch {}
+
+  // =========================================================================
+  // SERVICE 4: Trystero WebRTC Mesh (WebTorrent Trackers)
+  // =========================================================================
+  import("https://cdn.jsdelivr.net/npm/trystero@0.21.5/torrent/+esm")
+    .then(({ joinRoom, getRelaySockets }) => {
+      const room = joinRoom({ appId: "cursorview-v3" }, ROOM_ID);
+      const [sendPkt, recvPkt] = room.makeAction("pkt");
+      recvPkt(data => onPacket(data));
+      room.onPeerJoin(() => {
+        activeServices.add("P2P");
+        updateOnlineCount();
+        sendAll({
+          t: "info",
+          name: myName,
+          color: myColor,
+          nx: +(myX / innerWidth).toFixed(4),
+          ny: +(myY / innerHeight).toFixed(4)
+        });
+      });
+      const checkTrystero = setInterval(() => {
+        const socks = Object.values(getRelaySockets());
+        if (socks.some(ws => ws && ws.readyState === 1)) {
+          activeServices.add("WSS");
+          updateOnlineCount();
+          clearInterval(checkTrystero);
+        }
+      }, 500);
+      senders.push(pkt => sendPkt(pkt));
+    })
+    .catch(() => {});
+
+  // Heartbeat every 4 seconds so everyone sees each other even before moving mouse
+  setInterval(() => {
+    sendAll({
+      t: "heartbeat",
+      name: myName,
+      color: myColor,
+      nx: +(myX / innerWidth).toFixed(4),
+      ny: +(myY / innerHeight).toFixed(4)
+    });
+  }, 4000);
+
+  window.addEventListener("beforeunload", () => {
+    sendAll({ t: "leave" });
   });
 
+  // =========================================================================
   // Local interactions
+  // =========================================================================
   let lastSent = 0;
   function handlePointerMove(x, y) {
     myX = x;
@@ -453,9 +601,12 @@
     setCursorPos(selfEl, myX, myY);
 
     const now = performance.now();
-    if (now - lastSent > 33) {
+    if (now - lastSent > 65) {
       lastSent = now;
-      sendMove({
+      sendAll({
+        t: "move",
+        name: myName,
+        color: myColor,
         nx: +(myX / innerWidth).toFixed(4),
         ny: +(myY / innerHeight).toFixed(4)
       });
@@ -482,7 +633,10 @@
     if (e.button !== 0) return;
 
     spawnRipple(e.clientX, e.clientY, myColor);
-    sendRipple({
+    sendAll({
+      t: "ripple",
+      name: myName,
+      color: myColor,
       nx: +(e.clientX / innerWidth).toFixed(4),
       ny: +(e.clientY / innerHeight).toFixed(4)
     });
@@ -492,7 +646,8 @@
     const emoji = EMOJI[key];
     if (!emoji) return;
     spawnFloat(myX, myY, emoji);
-    sendReact({
+    sendAll({
+      t: "react",
       emoji,
       nx: +(myX / innerWidth).toFixed(4),
       ny: +(myY / innerHeight).toFixed(4)
@@ -508,7 +663,13 @@
     myName = cleaned;
     selfEl.querySelector(".label").textContent = myName;
     localStorage.setItem("cursor_name", myName);
-    sendInfo({ name: myName, color: myColor });
+    sendAll({
+      t: "info",
+      name: myName,
+      color: myColor,
+      nx: +(myX / innerWidth).toFixed(4),
+      ny: +(myY / innerHeight).toFixed(4)
+    });
   });
 
   function openCursorChat() {
@@ -530,7 +691,7 @@
     if (submit) {
       const safe = cleanText(raw, null);
       if (safe) {
-        sendChat({ text: safe });
+        sendAll({ t: "chat", text: safe });
         clearTimeout(selfBubbleTimer);
         showBubble(selfBubble, safe, t => (selfBubbleTimer = t));
       }
@@ -605,13 +766,13 @@
     menu.querySelector(".title").textContent = nearest.name;
 
     menu.querySelector('[data-act="wave"]').addEventListener("click", () => {
-      sendPing({ kind: "wave" }, nearest.id);
+      sendAll({ t: "ping", to: nearest.id, kind: "wave" });
       spawnFloat(nearest.x, nearest.y, "👋");
       closeMenu();
     });
 
     menu.querySelector('[data-act="nudge"]').addEventListener("click", () => {
-      sendPing({ kind: "nudge" }, nearest.id);
+      sendAll({ t: "ping", to: nearest.id, kind: "nudge" });
       spawnRipple(nearest.x, nearest.y, myColor);
       closeMenu();
     });
@@ -621,7 +782,7 @@
       const inp = menu.querySelector("input");
       const safe = cleanText(inp.value, null);
       if (safe) {
-        sendPing({ kind: "dm", text: safe }, nearest.id);
+        sendAll({ t: "ping", to: nearest.id, kind: "dm", text: safe });
         showToast(`Sent note to ${nearest.name}`);
       }
       closeMenu();
